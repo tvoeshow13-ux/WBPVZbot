@@ -314,14 +314,37 @@ def inline_service_keyboard():
 
 def admin_keyboard():
     kb = types.InlineKeyboardMarkup(row_width=1)
-    kb.add(types.InlineKeyboardButton("🆕 Новые / в работе", callback_data="adm:requests"))
-    kb.add(types.InlineKeyboardButton("💰 Тарифы и Stars", callback_data="adm:tariffs"))
-    kb.add(types.InlineKeyboardButton("📊 Статистика", callback_data="adm:stats"))
-    kb.add(types.InlineKeyboardButton("👥 Пользователи", callback_data="adm:users"))
-    kb.add(types.InlineKeyboardButton("    kb.add(types.InlineKeyboardButton(
+
+    kb.add(types.InlineKeyboardButton(
+        "🆕 Новые / в работе",
+        callback_data="adm:requests"
+    ))
+
+    kb.add(types.InlineKeyboardButton(
+        "💰 Тарифы и Stars",
+        callback_data="adm:tariffs"
+    ))
+
+    kb.add(types.InlineKeyboardButton(
+        "📊 Статистика",
+        callback_data="adm:stats"
+    ))
+
+    kb.add(types.InlineKeyboardButton(
+        "👥 Пользователи",
+        callback_data="adm:users"
+    ))
+
+    kb.add(types.InlineKeyboardButton(
         "🆘 Обращения поддержки",
         callback_data="sup:list"
-    ))⬅️ Главное меню", callback_data="menu"))
+    ))
+
+    kb.add(types.InlineKeyboardButton(
+        "⬅️ Главное меню",
+        callback_data="menu"
+    ))
+
     return kb
 
 
