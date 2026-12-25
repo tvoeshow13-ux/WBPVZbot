@@ -202,7 +202,24 @@ def init_db():
             paid_at TEXT DEFAULT '',
             FOREIGN KEY(request_id) REFERENCES requests(id)
         );
-        """)
+        """)        CREATE TABLE IF NOT EXISTS support_threads(
+            user_id INTEGER PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'Открыто',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS support_messages(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            sender_id INTEGER NOT NULL,
+            sender_role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_support_messages_user
+        ON support_messages(user_id,id);
         request_cols = {row["name"] for row in con.execute("PRAGMA table_info(requests)")}
         if "terms_accepted_at" not in request_cols:
             con.execute("ALTER TABLE requests ADD COLUMN terms_accepted_at TEXT DEFAULT ''")
@@ -301,7 +318,10 @@ def admin_keyboard():
     kb.add(types.InlineKeyboardButton("💰 Тарифы и Stars", callback_data="adm:tariffs"))
     kb.add(types.InlineKeyboardButton("📊 Статистика", callback_data="adm:stats"))
     kb.add(types.InlineKeyboardButton("👥 Пользователи", callback_data="adm:users"))
-    kb.add(types.InlineKeyboardButton("⬅️ Главное меню", callback_data="menu"))
+    kb.add(types.InlineKeyboardButton("    kb.add(types.InlineKeyboardButton(
+        "🆘 Обращения поддержки",
+        callback_data="sup:list"
+    ))⬅️ Главное меню", callback_data="menu"))
     return kb
 
 
@@ -872,7 +892,75 @@ def callback_router(call):
     if data == "adm:home":
         if not is_admin(uid):
             return
-        bot.send_message(chat_id, "🔐 <b>Админ-панель</b>", reply_markup=admin_keyboard())
+        bot.send_message(chat_id, "🔐 <b>Админ-панель</b>", reply_markup=admin_keyboard())    if data.startswith("sup:"):
+        if not is_admin(uid):
+            bot.send_message(chat_id, "Доступ запрещён.")
+            return
+
+        parts = data.split(":")
+        action = parts[1]
+
+        if action == "list":
+            with db() as con:
+                rows = con.execute("""
+                    SELECT t.user_id,t.status,t.updated_at,
+                    u.full_name,u.username
+                    FROM support_threads t
+                    LEFT JOIN users u ON u.user_id=t.user_id
+                    ORDER BY t.updated_at DESC LIMIT 25
+                """).fetchall()
+
+            if not rows:
+                bot.send_message(chat_id, "Обращений пока нет.")
+                return
+
+            for r in rows:
+                kb = types.InlineKeyboardMarkup()
+                kb.add(types.InlineKeyboardButton(
+                    "✍️ Ответить",
+                    callback_data=f"sup:reply:{r['user_id']}"
+                ))
+                kb.add(types.InlineKeyboardButton(
+                    "✅ Закрыть",
+                    callback_data=f"sup:close:{r['user_id']}"
+                ))
+
+                bot.send_message(
+                    chat_id,
+                    f"🆘 Обращение\n"
+                    f"Клиент: {esc(r['full_name'])}\n"
+                    f"ID: <code>{r['user_id']}</code>\n"
+                    f"Статус: {esc(r['status'])}",
+                    reply_markup=kb
+                )
+            return
+
+        if len(parts) == 3 and action == "reply":
+            target = int(parts[2])
+            set_state(uid, "support_reply", {"user_id": target})
+            bot.send_message(
+                chat_id,
+                f"Напиши ответ пользователю {target}:",
+                reply_markup=back_keyboard()
+            )
+            return
+
+        if len(parts) == 3 and action == "close":
+            target = int(parts[2])
+            with db() as con:
+                con.execute(
+                    "UPDATE support_threads SET status='Закрыто', updated_at=? WHERE user_id=?",
+                    (now(), target)
+                )
+            bot.send_message(chat_id, "Обращение закрыто.")
+            try:
+                bot.send_message(
+                    target,
+                    "✅ Твоё обращение закрыто. Если появится новый вопрос, снова нажми «🆘 Поддержка»."
+                )
+            except Exception:
+                log.exception("Support close notification failed")
+            return
         return
 
     if data.startswith("adm:"):
@@ -1118,17 +1206,96 @@ def text_router(message):
         bot.send_message(chat_id, "Запрос отправлен клиенту.", reply_markup=admin_keyboard())
         return
     if current == "support_message":
-        set_state(uid)
+         if current == "support_message":
+        with DB_LOCK, db() as con:
+            con.execute("""
+                INSERT INTO support_threads
+                (user_id,status,created_at,updated_at)
+                VALUES(?,?,?,?)
+                ON CONFLICT(user_id)
+                DO UPDATE SET status='Открыто',
+                updated_at=excluded.updated_at
+            """, (uid, "Открыто", now(), now()))
+
+            con.execute("""
+                INSERT INTO support_messages
+                (user_id,sender_id,sender_role,content,created_at)
+                VALUES(?,?,?,?,?)
+            """, (uid, uid, "user", text, now()))
+
+        delivered = 0
+
         for aid in ADMIN_IDS:
             try:
-                bot.send_message(aid, f"🆘 <b>Сообщение поддержки</b>\nОт: <code>{uid}</code>\n\n{esc(text)}")
+                kb = types.InlineKeyboardMarkup()
+                kb.add(types.InlineKeyboardButton(
+                    "✍️ Ответить клиенту",
+                    callback_data=f"sup:reply:{uid}"
+                ))
+
+                bot.send_message(
+                    aid,
+                    f"🆘 НОВОЕ ОБРАЩЕНИЕ\n\n"
+                    f"Клиент: {esc(message.from_user.first_name)}\n"
+                    f"ID: <code>{uid}</code>\n\n"
+                    f"{esc(text)}",
+                    reply_markup=kb
+                )
+                delivered += 1
             except Exception:
-                log.exception("Support message delivery failed")
-        bot.send_message(chat_id, "Сообщение передано в поддержку.", reply_markup=main_keyboard(uid))
+                log.exception("Support notification failed")
+
+        set_state(uid)
+
+        if delivered:
+            bot.send_message(
+                chat_id,
+                "✅ Сообщение передано администратору. Ответ придёт сюда.",
+                reply_markup=main_keyboard(uid)
+            )
+        else:
+            bot.send_message(
+                chat_id,
+                "Не удалось уведомить администратора. Попробуй позже.",
+                reply_markup=main_keyboard(uid)
+            )
         return
 
-    bot.send_message(chat_id, "Не удалось определить текущий шаг. Начни заново через меню.", reply_markup=main_keyboard(uid))
-    set_state(uid)
+    if current == "support_reply" and is_admin(uid):
+        target = int(data["user_id"])
+
+        try:
+            bot.send_message(
+                target,
+                f"💬 <b>Ответ поддержки</b>\n\n{esc(text)}"
+            )
+
+            with DB_LOCK, db() as con:
+                con.execute("""
+                    INSERT INTO support_messages
+                    (user_id,sender_id,sender_role,content,created_at)
+                    VALUES(?,?,?,?,?)
+                """, (target, uid, "admin", text, now()))
+
+                con.execute("""
+                    UPDATE support_threads
+                    SET status='В работе',updated_at=?
+                    WHERE user_id=?
+                """, (now(), target))
+
+            set_state(uid)
+
+            bot.send_message(
+                chat_id,
+                "✅ Ответ доставлен клиенту.",
+                reply_markup=admin_keyboard()
+            )
+
+        except Exception:
+            log.exception("Support reply failed")
+            bot.send_message(chat_id, "Не удалось отправить ответ.")
+
+        return
 
 
 # ---------------- RUN ----------------
